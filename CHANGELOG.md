@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+* **Feeds that give clock times by stop sequence.** With a static GTFS URL, a
+  clock time for an earlier stop now gives the delay of the stops after it, as a
+  delay did before. Before this change, those stops had no departure until the
+  feed listed them.
+
 ## 1.1.0
 
 ### New

@@ -151,14 +151,48 @@ def test_no_data_ends_the_delay() -> None:
     assert due(feed, schedule()) == {"A": [6]}
 
 
-def test_published_time_ends_the_delay() -> None:
-    """An older delay isn't carried past a stop with a newer prediction."""
+def test_published_time_replaces_the_delay() -> None:
+    """A newer prediction replaces an older delay.
+
+    The prediction is 10 minutes late, so the later stops are 10 minutes late.
+    """
     feed = delay_feed(
         a={"stop_sequence": 1, "arrival": 60}, b={"stop_sequence": 2, "stop_id": "B"}
     )
     feed.entity[0].trip_update.stop_time_update[1].arrival.time = at(20)
 
-    assert due(feed, schedule()) == {"A": [6], "B": [20]}
+    assert due(feed, schedule()) == {"A": [6], "B": [20], "C": [25]}
+
+
+def test_time_without_a_stop_id_carries_over_as_a_delay() -> None:
+    """A clock time for a stop, given by stop sequence, gives a delay for later stops."""
+    feed = delay_feed(b={"stop_sequence": 2})
+    feed.entity[0].trip_update.stop_time_update[0].arrival.time = at(7)
+
+    assert due(feed, schedule("C")) == {"C": [12]}
+
+
+def test_departure_time_carries_over_as_a_delay() -> None:
+    """A departure time without an arrival time is compared with the scheduled departure."""
+    feed = delay_feed(b={"stop_sequence": 2})
+    feed.entity[0].trip_update.stop_time_update[0].departure.time = at(13)
+
+    assert due(feed, schedule("C")) == {"C": [17]}
+
+
+def test_time_for_a_stop_missing_from_the_schedule_is_unknown() -> None:
+    """Without the scheduled time of that stop, the delay is not known."""
+    feed = delay_feed(b={"stop_sequence": 9})
+    feed.entity[0].trip_update.stop_time_update[0].arrival.time = at(7)
+
+    assert due(feed, schedule("C")) == {}
+
+
+def test_earlier_stops_are_read_from_the_schedule() -> None:
+    """The schedule keeps the stops before the last wanted stop, but not the later stops."""
+    static = schedule("B")
+
+    assert static.trips["t"].earlier == {1: (12 * 3600 + 300, 12 * 3600 + 300)}
 
 
 def test_update_without_any_prediction_keeps_the_delay() -> None:
