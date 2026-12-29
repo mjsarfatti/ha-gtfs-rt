@@ -46,6 +46,9 @@ class ScheduledTrip:
     route_id: str
     direction_id: int | None
     stops: tuple[ScheduledStop, ...]
+    # Arrival and departure times of the stops before the last of `stops`, by
+    # stop sequence. They turn a time in the feed into a delay.
+    earlier: Mapping[int, tuple[int, int]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,11 +180,13 @@ def _load(archive: zipfile.ZipFile, stop_ids: frozenset[str]) -> Schedule:
             )
         )
 
+    earlier = _earlier_stops(archive, stops)
     trips = {
         trip_id: ScheduledTrip(
             route_id=route_id,
             direction_id=int(direction_id) if direction_id else None,
             stops=tuple(stops[trip_id]),
+            earlier=earlier[trip_id],
         )
         for trip_id, route_id, direction_id in _rows(
             archive, "trips.txt", "trip_id", "route_id", "direction_id"
@@ -209,6 +214,30 @@ def _load(archive: zipfile.ZipFile, stop_ids: frozenset[str]) -> Schedule:
         stations=stations,
         directions={stop_id: frozenset(ids) for stop_id, ids in directions.items()},
     )
+
+
+def _earlier_stops(
+    archive: zipfile.ZipFile, stops: Mapping[str, list[ScheduledStop]]
+) -> dict[str, dict[int, tuple[int, int]]]:
+    """Read the times of the stops before the last wanted stop of each trip."""
+    last = {
+        trip_id: max(stop.sequence for stop in rows) for trip_id, rows in stops.items()
+    }
+    earlier: dict[str, dict[int, tuple[int, int]]] = {trip_id: {} for trip_id in stops}
+    for trip_id, sequence, arrival, departure in _rows(
+        archive,
+        "stop_times.txt",
+        "trip_id",
+        "stop_sequence",
+        "arrival_time",
+        "departure_time",
+    ):
+        if trip_id in last and (arrival or departure) and int(sequence) < last[trip_id]:
+            earlier[trip_id][int(sequence)] = (
+                _seconds(arrival or departure),
+                _seconds(departure or arrival),
+            )
+    return earlier
 
 
 def _rows(archive: zipfile.ZipFile, name: str, *columns: str) -> Iterator[list[str]]:

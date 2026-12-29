@@ -20,7 +20,7 @@ from google.protobuf.message import DecodeError
 from google.transit import gtfs_realtime_pb2
 
 if TYPE_CHECKING:
-    from .schedule import Schedule, ScheduledStop
+    from .schedule import Schedule, ScheduledStop, ScheduledTrip
 
 # Some servers content-negotiate and return JSON or HTML unless asked for protobuf.
 ACCEPT = "application/x-protobuf, application/octet-stream;q=0.9, */*;q=0.8"
@@ -270,7 +270,7 @@ def _scheduled_times(
             if not update.stop_id and not _is_skipped(update) and timestamp:
                 yield stop.stop_id, timestamp
             continue
-        delays = _delays_at(trip_update, stop, update)
+        delays = _delays_at(trip_update, stop, update, scheduled, schedule, now)
         if delays is None:
             continue
         for seconds, delay in zip((stop.arrival, stop.departure), delays, strict=True):
@@ -298,6 +298,9 @@ def _delays_at(
     trip_update: gtfs_realtime_pb2.TripUpdate,
     stop: ScheduledStop,
     update: gtfs_realtime_pb2.TripUpdate.StopTimeUpdate | None,
+    scheduled: ScheduledTrip,
+    schedule: Schedule,
+    now: datetime,
 ) -> tuple[int, int] | None:
     """Return the arrival and departure delay at a stop, or None if unknown."""
     if update is not None:
@@ -330,9 +333,29 @@ def _delays_at(
             if delays:
                 delay = delays[-1]
             elif _has_time(earlier):
-                # How late that is would take the schedule for that stop too.
-                delay = None
+                delay = _delay_from_time(earlier, trip_update, scheduled, schedule, now)
     return None if delay is None else (delay, delay)
+
+
+def _delay_from_time(
+    update: gtfs_realtime_pb2.TripUpdate.StopTimeUpdate,
+    trip_update: gtfs_realtime_pb2.TripUpdate,
+    scheduled: ScheduledTrip,
+    schedule: Schedule,
+    now: datetime,
+) -> int | None:
+    """Return how late a stop time update is, or None if the schedule lacks the stop."""
+    times = scheduled.earlier.get(update.stop_sequence)
+    if times is None:
+        return None
+    # Use the same event on both sides: arrival if the feed has one.
+    seconds, event = (
+        (times[0], update.arrival)
+        if update.arrival.HasField("time")
+        else (times[1], update.departure)
+    )
+    start_date = trip_update.trip.start_date
+    return int(event.time - schedule.timestamp(seconds, start_date, now))
 
 
 def _is_skipped(update: gtfs_realtime_pb2.TripUpdate.StopTimeUpdate) -> bool:
