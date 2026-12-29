@@ -212,7 +212,8 @@ feed already has all of these: the download can be tens of megabytes.
 * The schedule is downloaded in the background after startup, when departures
   change, and once a day. Only your stops are kept in memory. A large agency can
   take a minute or more on a Raspberry Pi; until then, sensors that need it are
-  `unknown`.
+  `unknown`. The schedule also keeps the times of the stops before yours on each
+  trip. With them, a clock time for one of those stops gives a delay.
 * Use a URL that always has the current schedule. An outdated one won't contain
   the trips in the realtime feed.
 * Your HTTP headers are only sent if the schedule is on the same host as the trip
