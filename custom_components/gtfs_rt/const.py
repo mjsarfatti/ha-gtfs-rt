@@ -16,6 +16,7 @@ CONF_DEPARTURES = "departures"
 CONF_STOP_ID = "stopid"
 CONF_ROUTE = "route"
 CONF_DIRECTION_ID = "direction_id"
+CONF_INCLUDE_SCHEDULED = "include_scheduled"
 
 SUBENTRY_TYPE_DEPARTURE = "departure"
 
@@ -28,6 +29,10 @@ COUNTDOWN_INTERVAL = timedelta(seconds=30)
 # Agencies publish a new schedule every few days to months.
 SCHEDULE_REFRESH_INTERVAL = timedelta(days=1)
 SCHEDULE_RETRY_INTERVAL = timedelta(hours=1)
+# How far ahead scheduled departures are listed.
+SCHEDULED_HORIZON = timedelta(hours=3)
+# After the feed fails, live times that are older than this are dropped.
+LIVE_TIME_TO_LIVE = timedelta(minutes=2)
 TIME_STR_FORMAT = "%H:%M"
 MAX_LISTED_DEPARTURES = 10
 
@@ -45,3 +50,6 @@ ATTR_DIRECTION_ID = "direction_id"
 ATTR_OCCUPANCY_PERCENTAGE = "occupancy_percentage"
 ATTR_CARRIAGES = "carriages"
 ATTR_ALERTS = "alerts"
+ATTR_REALTIME = "realtime"
+ATTR_NEXT_UP_REALTIME = "next_up_realtime"
+ATTR_LIVE_FEED = "live_feed"

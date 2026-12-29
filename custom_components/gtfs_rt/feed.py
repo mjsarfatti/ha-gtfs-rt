@@ -87,6 +87,19 @@ class Departure:
     occupancy: str | None = None
     occupancy_percentage: int | None = None
     carriages: tuple[CarriageOccupancy, ...] = ()
+    # False for a departure that only comes from the static schedule.
+    realtime: bool = True
+    # The time in the static schedule, if the schedule is loaded and has the trip.
+    scheduled_time: datetime | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class TripState:
+    """What the trip updates feed says about a trip, apart from its times."""
+
+    canceled: bool
+    # The lowest stop sequence the feed still lists; earlier stops were passed.
+    first_sequence: int | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -221,6 +234,9 @@ def build_departures(
                     route_id=route_id,
                     trip_id=trip.trip_id,
                     time=when,
+                    scheduled_time=_scheduled_time(
+                        scheduled, schedule, stop_id, trip.start_date, now
+                    ),
                     direction_id=direction_id,
                     vehicle_id=vehicle_id,
                     latitude=vehicle.latitude if vehicle else None,
@@ -236,6 +252,44 @@ def build_departures(
     for stop_departures in departures.values():
         stop_departures.sort(key=lambda departure: departure.time)
     return dict(departures)
+
+
+def trip_states(trip_feed: gtfs_realtime_pb2.FeedMessage) -> dict[str, TripState]:
+    """Index the trips of a feed by trip ID."""
+    states: dict[str, TripState] = {}
+    for entity in trip_feed.entity:
+        if entity.is_deleted or not entity.HasField("trip_update"):
+            continue
+        trip = entity.trip_update.trip
+        if not trip.trip_id:
+            continue
+        sequences = [
+            update.stop_sequence
+            for update in entity.trip_update.stop_time_update
+            if update.HasField("stop_sequence")
+        ]
+        states[trip.trip_id] = TripState(
+            canceled=enum_name(_TripRelationship, trip.schedule_relationship)
+            in _SKIPPED_TRIPS,
+            first_sequence=min(sequences) if sequences else None,
+        )
+    return states
+
+
+def _scheduled_time(
+    scheduled: ScheduledTrip | None,
+    schedule: Schedule | None,
+    stop_id: str,
+    start_date: str,
+    now: datetime,
+) -> datetime | None:
+    """Return the scheduled time of a trip at a stop, if the schedule has it."""
+    if scheduled is None or schedule is None:
+        return None
+    for stop in scheduled.stops:
+        if stop.stop_id == stop_id:
+            return to_datetime(int(schedule.timestamp(stop.arrival, start_date, now)))
+    return None
 
 
 def _published_times(

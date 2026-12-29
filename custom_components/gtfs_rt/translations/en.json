@@ -69,12 +69,14 @@
         "reconfigure": {
           "data": {
             "direction_id": "Direction ID",
+            "include_scheduled": "Include scheduled departures",
             "name": "Name",
             "route": "Route ID",
             "stopid": "Stop ID"
           },
           "data_description": {
             "direction_id": "Optional. Filter by GTFS direction_id (0 or 1), useful for center-platform stops served by both directions. Leave empty for any direction.",
+            "include_scheduled": "List trips without live data at their scheduled time, marked as not real-time. Needs the static GTFS URL on the feed. If the feed is down, the sensor then keeps working from the schedule.",
             "name": "Optional. Used as the sensor name.",
             "route": "Optional. Leave empty to track the next departure of any route from this stop.",
             "stopid": "The stop_id from the agency's GTFS schedule (stops.txt)."
@@ -84,12 +86,14 @@
         "user": {
           "data": {
             "direction_id": "Direction ID",
+            "include_scheduled": "Include scheduled departures",
             "name": "Name",
             "route": "Route ID",
             "stopid": "Stop ID"
           },
           "data_description": {
             "direction_id": "Optional. Filter by GTFS direction_id (0 or 1), useful for center-platform stops served by both directions. Leave empty for any direction.",
+            "include_scheduled": "List trips without live data at their scheduled time, marked as not real-time. Needs the static GTFS URL on the feed. If the feed is down, the sensor then keeps working from the schedule.",
             "name": "Optional. Used as the sensor name.",
             "route": "Optional. Leave empty to track the next departure of any route from this stop.",
             "stopid": "The stop_id from the agency's GTFS schedule (stops.txt)."

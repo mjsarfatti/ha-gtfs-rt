@@ -11,7 +11,7 @@ import asyncio
 from collections import defaultdict
 from collections.abc import Collection, Iterator, Mapping
 import csv
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 import io
 import tempfile
@@ -49,6 +49,44 @@ class ScheduledTrip:
     # Arrival and departure times of the stops before the last of `stops`, by
     # stop sequence. With them, a time in the feed gives a delay.
     earlier: Mapping[int, tuple[int, int]]
+    # The service (calendar entry) that says on which days the trip runs.
+    service_id: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class Service:
+    """The days on which a service runs, as in calendar.txt and calendar_dates.txt."""
+
+    weekdays: frozenset[int] = frozenset()
+    start: date | None = None
+    end: date | None = None
+    added: frozenset[date] = frozenset()
+    removed: frozenset[date] = frozenset()
+
+    def runs_on(self, day: date) -> bool:
+        """Return True if the service runs on `day`."""
+        if day in self.removed:
+            return False
+        if day in self.added:
+            return True
+        return (
+            self.start is not None
+            and self.end is not None
+            and self.start <= day <= self.end
+            and day.weekday() in self.weekdays
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class TimetableEntry:
+    """One scheduled call of a trip at a stop, on one service day."""
+
+    trip_id: str
+    stop_id: str
+    sequence: int
+    route_id: str
+    direction_id: int | None
+    timestamp: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,6 +98,36 @@ class Schedule:
     # The station each stop is a platform of, and the directions it is served in.
     stations: Mapping[str, str]
     directions: Mapping[str, frozenset[int]]
+    # By service ID. Empty if the schedule has neither calendar.txt nor
+    # calendar_dates.txt, and then nothing is known about which days trips run.
+    services: Mapping[str, Service] = field(default_factory=dict)
+
+    def timetable(self, now: datetime, horizon: timedelta) -> Iterator[TimetableEntry]:
+        """Yield the calls scheduled between now and now + `horizon`.
+
+        Trips of the day before count too: their times can pass 24:00:00.
+        """
+        today = now.astimezone(self.timezone).date()
+        days = [today + timedelta(days=offset) for offset in (-1, 0, 1)]
+        starts = {day: self._day_start(day) for day in days}
+        first, last = now.timestamp(), (now + horizon).timestamp()
+        for trip_id, trip in self.trips.items():
+            service = self.services.get(trip.service_id)
+            if service is None:
+                continue
+            running = [day for day in days if service.runs_on(day)]
+            for stop in trip.stops:
+                for day in running:
+                    timestamp = starts[day] + stop.arrival
+                    if first < timestamp <= last:
+                        yield TimetableEntry(
+                            trip_id=trip_id,
+                            stop_id=stop.stop_id,
+                            sequence=stop.sequence,
+                            route_id=trip.route_id,
+                            direction_id=trip.direction_id,
+                            timestamp=timestamp,
+                        )
 
     def timestamp(self, seconds: int, start_date: str, now: datetime) -> float:
         """Return the POSIX time of a scheduled time on a trip's service day.
@@ -187,9 +255,10 @@ def _load(archive: zipfile.ZipFile, stop_ids: frozenset[str]) -> Schedule:
             direction_id=int(direction_id) if direction_id else None,
             stops=tuple(stops[trip_id]),
             earlier=earlier[trip_id],
+            service_id=service_id,
         )
-        for trip_id, route_id, direction_id in _rows(
-            archive, "trips.txt", "trip_id", "route_id", "direction_id"
+        for trip_id, route_id, direction_id, service_id in _rows(
+            archive, "trips.txt", "trip_id", "route_id", "direction_id", "service_id"
         )
         if trip_id in stops
     }
@@ -213,7 +282,56 @@ def _load(archive: zipfile.ZipFile, stop_ids: frozenset[str]) -> Schedule:
         trips=trips,
         stations=stations,
         directions={stop_id: frozenset(ids) for stop_id, ids in directions.items()},
+        services=_services(archive, {trip.service_id for trip in trips.values()}),
     )
+
+
+def _services(archive: zipfile.ZipFile, wanted: set[str]) -> dict[str, Service]:
+    """Read the days on which the services of the wanted trips run."""
+    names = archive.namelist()
+    base: dict[str, tuple[frozenset[int], date | None, date | None]] = {}
+    if "calendar.txt" in names:
+        columns = (
+            "monday",
+            "tuesday",
+            "wednesday",
+            "thursday",
+            "friday",
+            "saturday",
+            "sunday",
+        )
+        for service_id, first, last, *flags in _rows(
+            archive, "calendar.txt", "service_id", "start_date", "end_date", *columns
+        ):
+            if service_id in wanted:
+                base[service_id] = (
+                    frozenset(i for i, flag in enumerate(flags) if flag == "1"),
+                    _date(first),
+                    _date(last),
+                )
+    added: defaultdict[str, set[date]] = defaultdict(set)
+    removed: defaultdict[str, set[date]] = defaultdict(set)
+    if "calendar_dates.txt" in names:
+        for service_id, day, exception in _rows(
+            archive, "calendar_dates.txt", "service_id", "date", "exception_type"
+        ):
+            if service_id in wanted and exception in ("1", "2"):
+                (added if exception == "1" else removed)[service_id].add(_date(day))
+    services = {}
+    for service_id in base.keys() | added.keys() | removed.keys():
+        days, start, end = base.get(service_id, (frozenset(), None, None))
+        services[service_id] = Service(
+            weekdays=days,
+            start=start,
+            end=end,
+            added=frozenset(added[service_id]),
+            removed=frozenset(removed[service_id]),
+        )
+    return services
+
+
+def _date(value: str) -> date:
+    return datetime.strptime(value, "%Y%m%d").date()
 
 
 def _earlier_stops(
