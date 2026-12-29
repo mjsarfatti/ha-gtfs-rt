@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### New
+
+* **Scheduled departures.** A departure can include the trips of the static GTFS
+  schedule that have no live time. Each entry in `departures` says if it is
+  `realtime`. A sensor with this option also stays available when the feed is
+  down. See [Scheduled departures](README.md#scheduled-departures).
+
 ### Fixed
 
 * **Feeds that give clock times by stop sequence.** With a static GTFS URL, a

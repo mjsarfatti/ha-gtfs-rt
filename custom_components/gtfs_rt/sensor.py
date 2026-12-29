@@ -41,17 +41,21 @@ from .const import (
     ATTR_DIRECTION_ID,
     ATTR_DUE_AT,
     ATTR_DUE_IN,
+    ATTR_LIVE_FEED,
     ATTR_NEXT_OCCUPANCY,
     ATTR_NEXT_UP,
     ATTR_NEXT_UP_DUE_IN,
+    ATTR_NEXT_UP_REALTIME,
     ATTR_OCCUPANCY,
     ATTR_OCCUPANCY_PERCENTAGE,
+    ATTR_REALTIME,
     ATTR_ROUTE,
     ATTR_STOP_ID,
     CONF_APIKEY,
     CONF_DEPARTURES,
     CONF_DIRECTION_ID,
     CONF_HEADERS,
+    CONF_INCLUDE_SCHEDULED,
     CONF_ROUTE,
     CONF_SERVICE_ALERT_URL,
     CONF_STATIC_GTFS_URL,
@@ -91,6 +95,7 @@ PLATFORM_SCHEMA = SENSOR_PLATFORM_SCHEMA.extend(
                 vol.Optional(CONF_DIRECTION_ID): vol.Maybe(
                     vol.All(vol.Coerce(int), vol.In((0, 1)))
                 ),
+                vol.Optional(CONF_INCLUDE_SCHEDULED, default=False): cv.boolean,
                 vol.Optional(CONF_UNIQUE_ID): cv.string,
             }
         ],
@@ -113,6 +118,11 @@ async def async_setup_platform(
         service_alert_url=config.get(CONF_SERVICE_ALERT_URL),
         static_gtfs_url=config.get(CONF_STATIC_GTFS_URL),
         stop_ids=[departure[CONF_STOP_ID] for departure in config[CONF_DEPARTURES]],
+        scheduled_stop_ids=[
+            departure[CONF_STOP_ID]
+            for departure in config[CONF_DEPARTURES]
+            if departure[CONF_INCLUDE_SCHEDULED]
+        ],
         headers=_yaml_headers(config),
         update_interval=max(
             config.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL),
@@ -128,6 +138,7 @@ async def async_setup_platform(
             departure[CONF_STOP_ID],
             departure.get(CONF_ROUTE),
             direction_id=departure.get(CONF_DIRECTION_ID),
+            include_scheduled=departure[CONF_INCLUDE_SCHEDULED],
             unique_id=departure.get(CONF_UNIQUE_ID),
             name=departure[CONF_NAME],
         )
@@ -151,6 +162,7 @@ async def async_setup_entry(
                     subentry.data[CONF_STOP_ID],
                     subentry.data.get(CONF_ROUTE),
                     direction_id=subentry.data.get(CONF_DIRECTION_ID),
+                    include_scheduled=subentry.data.get(CONF_INCLUDE_SCHEDULED, False),
                     unique_id=subentry_id,
                     device_info=DeviceInfo(
                         identifiers={(DOMAIN, subentry_id)},
@@ -190,6 +202,7 @@ class GtfsRtDepartureSensor(CoordinatorEntity[GtfsRtCoordinator], SensorEntity):
         route_id: str | None,
         *,
         direction_id: int | None = None,
+        include_scheduled: bool = False,
         unique_id: str | None,
         name: str | None = None,
         device_info: DeviceInfo | None = None,
@@ -199,6 +212,7 @@ class GtfsRtDepartureSensor(CoordinatorEntity[GtfsRtCoordinator], SensorEntity):
         self._stop_id = stop_id
         self._route_id = route_id
         self._direction_id = direction_id
+        self._include_scheduled = include_scheduled
         self._attr_unique_id = unique_id
         if device_info is None:
             # YAML entities keep their 0.1.0 name and icon so entity IDs and
@@ -211,6 +225,13 @@ class GtfsRtDepartureSensor(CoordinatorEntity[GtfsRtCoordinator], SensorEntity):
             self._attr_name = None
             self._attr_device_info = device_info
         self._update_from_data()
+
+    @property
+    def available(self) -> bool:
+        """Return False if the feed is down, unless the schedule can stand in."""
+        return super().available and (
+            self._include_scheduled or self.coordinator.data.live_feed
+        )
 
     async def async_added_to_hass(self) -> None:
         """Keep the countdown moving between feed polls."""
@@ -251,6 +272,8 @@ class GtfsRtDepartureSensor(CoordinatorEntity[GtfsRtCoordinator], SensorEntity):
         if upcoming:
             first = upcoming[0]
             attrs[ATTR_DUE_AT] = _local_time(first.time)
+            if self._include_scheduled:
+                attrs[ATTR_REALTIME] = first.realtime
             attrs[ATTR_OCCUPANCY] = first.occupancy
             if first.occupancy_percentage is not None:
                 attrs[ATTR_OCCUPANCY_PERCENTAGE] = first.occupancy_percentage
@@ -266,10 +289,14 @@ class GtfsRtDepartureSensor(CoordinatorEntity[GtfsRtCoordinator], SensorEntity):
             attrs[ATTR_NEXT_UP] = _local_time(second.time)
             attrs[ATTR_NEXT_UP_DUE_IN] = _minutes_until(second.time, now)
             attrs[ATTR_NEXT_OCCUPANCY] = second.occupancy
+            if self._include_scheduled:
+                attrs[ATTR_NEXT_UP_REALTIME] = second.realtime
         attrs[ATTR_DEPARTURES] = [
-            _departure_dict(departure, now)
+            _departure_dict(departure, now, self._include_scheduled)
             for departure in upcoming[:MAX_LISTED_DEPARTURES]
         ]
+        if self._include_scheduled:
+            attrs[ATTR_LIVE_FEED] = self.coordinator.data.live_feed
         if self.coordinator.service_alert_url:
             attrs[ATTR_ALERTS] = self._alerts(upcoming)
         self._attr_extra_state_attributes = attrs
@@ -302,6 +329,7 @@ class GtfsRtDepartureSensor(CoordinatorEntity[GtfsRtCoordinator], SensorEntity):
             departure
             for departure in self.coordinator.data.departures.get(self._stop_id, ())
             if departure.time > now
+            and (departure.realtime or self._include_scheduled)
             and (self._route_id is None or departure.route_id == self._route_id)
             and (
                 self._direction_id is None
@@ -310,7 +338,9 @@ class GtfsRtDepartureSensor(CoordinatorEntity[GtfsRtCoordinator], SensorEntity):
         ]
 
 
-def _departure_dict(departure: Departure, now: datetime) -> dict[str, Any]:
+def _departure_dict(
+    departure: Departure, now: datetime, include_scheduled: bool
+) -> dict[str, Any]:
     item: dict[str, Any] = {
         "route_id": departure.route_id,
         "trip_id": departure.trip_id,
@@ -320,6 +350,16 @@ def _departure_dict(departure: Departure, now: datetime) -> dict[str, Any]:
         "due_in": _minutes_until(departure.time, now),
         "occupancy": departure.occupancy,
     }
+    if include_scheduled:
+        item["realtime"] = departure.realtime
+        if departure.scheduled_time is not None:
+            item["scheduled_time"] = dt_util.as_local(
+                departure.scheduled_time
+            ).isoformat()
+            if departure.realtime:
+                item["delay"] = round(
+                    (departure.time - departure.scheduled_time).total_seconds() / 60
+                )
     if departure.occupancy_percentage is not None:
         item["occupancy_percentage"] = departure.occupancy_percentage
     if departure.carriages:

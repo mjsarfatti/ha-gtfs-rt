@@ -18,6 +18,7 @@ from homeassistant.util import dt as dt_util
 from .alerts import Alert, build_alerts
 from .const import (
     CONF_HEADERS,
+    CONF_INCLUDE_SCHEDULED,
     CONF_SERVICE_ALERT_URL,
     CONF_STATIC_GTFS_URL,
     CONF_STOP_ID,
@@ -25,20 +26,25 @@ from .const import (
     CONF_VEHICLE_POSITION_URL,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
+    LIVE_TIME_TO_LIVE,
     SCHEDULE_REFRESH_INTERVAL,
     SCHEDULE_RETRY_INTERVAL,
+    SCHEDULED_HORIZON,
     SUBENTRY_TYPE_DEPARTURE,
 )
 from .feed import (
     Departure,
     FeedAuthError,
     FeedError,
+    TripState,
     async_fetch,
     build_departures,
     parse_feed,
     to_datetime,
+    trip_states,
 )
 from .schedule import Schedule, async_download, load_schedule, schedule_headers
+from .timetable import ScheduledDepartures
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -56,6 +62,9 @@ class GtfsRtData:
     feed_timestamp: datetime | None
     # None if there is no alerts feed, or it couldn't be loaded.
     alerts: list[Alert] | None = None
+    # False while the trip updates feed is down; only scheduled departures are
+    # then up to date.
+    live_feed: bool = True
 
 
 class GtfsRtCoordinator(DataUpdateCoordinator[GtfsRtData]):
@@ -73,6 +82,7 @@ class GtfsRtCoordinator(DataUpdateCoordinator[GtfsRtData]):
         service_alert_url: str | None = None,
         static_gtfs_url: str | None = None,
         stop_ids: Collection[str] = (),
+        scheduled_stop_ids: Collection[str] = (),
         headers: Mapping[str, str] | None = None,
         update_interval: timedelta = DEFAULT_SCAN_INTERVAL,
     ) -> None:
@@ -89,6 +99,10 @@ class GtfsRtCoordinator(DataUpdateCoordinator[GtfsRtData]):
         self.service_alert_url = service_alert_url
         self.static_gtfs_url = static_gtfs_url
         self._stop_ids = frozenset(stop_ids)
+        # The stops with a sensor that lists scheduled departures.
+        self._scheduled_stop_ids = frozenset(scheduled_stop_ids)
+        self._scheduled = ScheduledDepartures()
+        self._live_since: datetime | None = None
         self._headers = dict(headers or {})
         self._session = async_get_clientsession(hass)
         # Problems with the feeds that only enrich departures, by feed name.
@@ -116,19 +130,32 @@ class GtfsRtCoordinator(DataUpdateCoordinator[GtfsRtData]):
                 for subentry in entry.subentries.values()
                 if subentry.subentry_type == SUBENTRY_TYPE_DEPARTURE
             ],
+            scheduled_stop_ids=[
+                subentry.data[CONF_STOP_ID]
+                for subentry in entry.subentries.values()
+                if subentry.subentry_type == SUBENTRY_TYPE_DEPARTURE
+                and subentry.data.get(CONF_INCLUDE_SCHEDULED)
+            ],
             headers=entry.data.get(CONF_HEADERS),
         )
 
     async def _async_update_data(self) -> GtfsRtData:
         """Fetch the feeds and index upcoming departures."""
+        trip_feed: gtfs_realtime_pb2.FeedMessage | None
         try:
             trip_feed = await self._async_load(self.trip_update_url)
-        except FeedAuthError as err:
-            raise UpdateFailed(
-                f"Trip updates feed rejected the credentials ({err})"
-            ) from err
         except FeedError as err:
-            raise UpdateFailed(f"Error loading trip updates feed: {err}") from err
+            # Sensors that list scheduled departures keep working from the schedule.
+            if not (self._scheduled_stop_ids and self.schedule):
+                if isinstance(err, FeedAuthError):
+                    raise UpdateFailed(
+                        f"Trip updates feed rejected the credentials ({err})"
+                    ) from err
+                raise UpdateFailed(f"Error loading trip updates feed: {err}") from err
+            _LOGGER.warning(
+                "Trip updates feed unavailable, using the schedule: %s", err
+            )
+            trip_feed = None
 
         vehicle_feed = await self._async_load_optional(
             VEHICLE_POSITIONS, self.vehicle_position_url
@@ -138,8 +165,9 @@ class GtfsRtCoordinator(DataUpdateCoordinator[GtfsRtData]):
         )
 
         self._async_refresh_schedule_if_due()
+        now = dt_util.utcnow()
         departures = await self.hass.async_add_executor_job(
-            build_departures, trip_feed, vehicle_feed, dt_util.utcnow(), self.schedule
+            self._build_departures, trip_feed, vehicle_feed, now
         )
         alerts = None
         if alert_feed is not None:
@@ -147,10 +175,49 @@ class GtfsRtCoordinator(DataUpdateCoordinator[GtfsRtData]):
                 alert_feed, dt_util.utcnow(), self.hass.config.language
             )
         feed_timestamp = None
-        if trip_feed.header.HasField("timestamp"):
-            feed_timestamp = to_datetime(trip_feed.header.timestamp)
+        if trip_feed is None:
+            feed_timestamp = self.data.feed_timestamp
+        else:
+            self._live_since = now
+            if trip_feed.header.HasField("timestamp"):
+                feed_timestamp = to_datetime(trip_feed.header.timestamp)
         return GtfsRtData(
-            departures=departures, feed_timestamp=feed_timestamp, alerts=alerts
+            departures=departures,
+            feed_timestamp=feed_timestamp,
+            alerts=alerts,
+            live_feed=trip_feed is not None,
+        )
+
+    def _build_departures(
+        self,
+        trip_feed: gtfs_realtime_pb2.FeedMessage | None,
+        vehicle_feed: gtfs_realtime_pb2.FeedMessage | None,
+        now: datetime,
+    ) -> dict[str, list[Departure]]:
+        """Return the live departures, with scheduled ones added where wanted."""
+        schedule = self.schedule
+        if trip_feed is None:
+            # Live times go stale quickly: a vehicle that was due soon has passed.
+            fresh = self._live_since and now - self._live_since <= LIVE_TIME_TO_LIVE
+            live = {
+                stop_id: [
+                    departure
+                    for departure in departures
+                    if departure.realtime and departure.time > now
+                ]
+                for stop_id, departures in self.data.departures.items()
+                if fresh
+            }
+            states: dict[str, TripState] = {}
+        else:
+            live = build_departures(trip_feed, vehicle_feed, now, schedule)
+            states = trip_states(trip_feed)
+            if schedule and self._scheduled_stop_ids:
+                self._scheduled.observe(live, self._scheduled_stop_ids, now)
+        if not (schedule and self._scheduled_stop_ids):
+            return live
+        return self._scheduled.merge(
+            live, states, schedule, self._scheduled_stop_ids, now, SCHEDULED_HORIZON
         )
 
     async def _async_load_optional(

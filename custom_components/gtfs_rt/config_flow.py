@@ -21,6 +21,7 @@ from homeassistant.const import CONF_NAME
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
+    BooleanSelector,
     ObjectSelector,
     SelectSelector,
     SelectSelectorConfig,
@@ -33,6 +34,7 @@ from homeassistant.helpers.selector import (
 from .const import (
     CONF_DIRECTION_ID,
     CONF_HEADERS,
+    CONF_INCLUDE_SCHEDULED,
     CONF_ROUTE,
     CONF_SERVICE_ALERT_URL,
     CONF_STATIC_GTFS_URL,
@@ -81,6 +83,7 @@ DEPARTURE_SCHEMA = vol.Schema(
         vol.Required(CONF_STOP_ID): TextSelector(),
         vol.Optional(CONF_ROUTE): TextSelector(),
         vol.Optional(CONF_DIRECTION_ID): _DIRECTION_SELECTOR,
+        vol.Optional(CONF_INCLUDE_SCHEDULED, default=False): BooleanSelector(),
     }
 )
 
@@ -297,6 +300,8 @@ def _departure(user_input: Mapping[str, Any]) -> tuple[str, dict[str, Any], str]
         data[CONF_ROUTE] = route
     if direction_id is not None:
         data[CONF_DIRECTION_ID] = direction_id
+    if user_input.get(CONF_INCLUDE_SCHEDULED):
+        data[CONF_INCLUDE_SCHEDULED] = True
     name = (user_input.get(CONF_NAME) or "").strip()
     title = name or _default_departure_title(stop_id, route, direction_id)
     unique_id = (

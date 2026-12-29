@@ -218,8 +218,52 @@ feed already has all of these: the download can be tens of megabytes.
   the trips in the realtime feed.
 * Your HTTP headers are only sent if the schedule is on the same host as the trip
   updates feed.
-* Only trips in the realtime feed are shown, not the rest of the timetable.
+* Only trips in the realtime feed are shown, unless you
+  [include scheduled departures](#scheduled-departures).
   Frequency-based trips aren't supported.
+
+## Scheduled departures
+
+Some trips have no live data, or lose it for a while. With **Include scheduled
+departures** (`include_scheduled: true` in YAML) on a departure, the sensor also
+lists the trips of the static GTFS schedule that have no live time. It needs the
+**static GTFS URL**.
+
+```yaml
+sensor:
+  - platform: gtfs_rt
+    trip_update_url: "https://example.com/trip-updates.pb"
+    static_gtfs_url: "https://example.com/gtfs.zip"
+    departures:
+      - name: Bus 6
+        stopid: "500"
+        route: "6U"
+        include_scheduled: true
+```
+
+* `departures` has live and scheduled trips in one list, soonest first. Each
+  entry has `realtime` (`true` for a live time), `scheduled_time` and, for a live
+  time, `delay` in minutes. Scheduled trips are listed for the next 3 hours.
+* The state is the minutes to the first entry, live or scheduled. The
+  `realtime` and `next_up_realtime` attributes tell you which kind the first two
+  entries are.
+* A trip appears once. When a trip gets a live time, its entry changes from
+  scheduled to live. When the feed loses a trip, its entry changes back to the
+  scheduled time.
+* Vehicles can pass a stop before the scheduled time. A trip that disappears
+  from the feed less than 3 minutes before its last live time is assumed to have
+  passed, and is not listed at its scheduled time. A trip that the feed lists
+  only from a later stop, and a canceled trip, are also left out. This memory is
+  lost when Home Assistant restarts.
+* Trips follow the schedule's `calendar.txt` and `calendar_dates.txt`, so
+  holidays and trips after midnight are correct. A schedule with neither file
+  has no scheduled departures.
+* When the trip updates feed fails, a sensor with this option stays available. It
+  shows live times for 2 more minutes, then only scheduled times. The `live_feed`
+  attribute is `false` until the feed works again.
+* A trip that passed before its scheduled time, and never had live data, is listed
+  until its scheduled time. A late trip with no live data leaves the list at its
+  scheduled time.
 
 ## Finding feeds, stop IDs and route IDs
 
